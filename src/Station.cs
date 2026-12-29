@@ -201,6 +201,7 @@ public sealed class Station(IRadio radio, Settings settings)
     public async Task RunAsync(CancellationToken stop)
     {
         int failures = 0, silent = 0;
+        DateTime? online = null, lost = null;
         while (!stop.IsCancellationRequested)
         {
             _round = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -226,16 +227,19 @@ public sealed class Station(IRadio radio, Settings settings)
                     settings.Save();
                 }
                 Set(new(Link.Connecting, Now.Model, Now.Charge, Problem: Now.Problem));
-                await TalkAsync(token, () => failures = 0);
+                await TalkAsync(token, () => { failures = 0; online ??= DateTime.UtcNow; lost = null; });
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception e)
             {
                 failures++;
+                if (online is { } since) Log.Write($"link lost after {(DateTime.UtcNow - since).TotalMinutes:0.0} min");
+                online = null;
+                lost ??= DateTime.UtcNow;
                 Log.Write($"connection: {e.GetType().Name} {e.Message}");
                 // A short loss keeps the last charge on screen, a long one does not pretend to know it.
-                Set(new(Link.Connecting, Now.Model, failures < 8 ? Now.Charge : null, Problem: e.Message));
-                try { await Task.Delay(Math.Min(30, 3 * failures) * 1000, token); } catch (OperationCanceledException) { }
+                Set(new(Link.Connecting, Now.Model, DateTime.UtcNow - lost < TimeSpan.FromMinutes(3) ? Now.Charge : null, Problem: e.Message));
+                try { await Task.Delay(Math.Min(5, failures) * 1000, token); } catch (OperationCanceledException) { }
             }
             finally
             {
@@ -248,7 +252,7 @@ public sealed class Station(IRadio radio, Settings settings)
     {
         using var session = new Session(await radio.ConnectAsync(settings.Address, token), radio.NewCipher());
         // Once a station has used encryption, silence means a bad connection and not an older protocol.
-        await session.OpenAsync(TimeSpan.FromSeconds(8), settings.Encrypted).WaitAsync(token);
+        await session.OpenAsync(TimeSpan.FromSeconds(settings.Encrypted ? 4 : 8), settings.Encrypted).WaitAsync(token);
         var model = Model.FromBluetoothName(settings.Name ?? "") ?? await RecognizeAsync(session);
         Log.Write($"online: {model.Name}, protocol {model.Protocol}, encrypted {session.Encrypted}");
 

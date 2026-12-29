@@ -59,11 +59,12 @@ public sealed class BleRadio : IRadio
         var device = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(stop)
             ?? throw new IOException("station is out of reach");
         // Windows keeps a closed link for some seconds. The station starts the key exchange only on a new one,
-        // so let the old link go first.
-        for (var i = 0; i < 40 && device.ConnectionStatus == BluetoothConnectionStatus.Connected; i++)
+        // so let the old link go first. Look rarely: every look keeps the old link alive, and with one
+        // each 0.3 s Windows never closed it.
+        for (var i = 0; i < 5 && device.ConnectionStatus == BluetoothConnectionStatus.Connected; i++)
         {
             device.Dispose();
-            await Task.Delay(300, stop);
+            await Task.Delay(3500, stop);
             device = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(stop)
                 ?? throw new IOException("station is out of reach");
         }
@@ -82,7 +83,14 @@ public sealed class BleRadio : IRadio
         GattCharacteristic? _in, _out;
         GattSession? _session;
         public event Action<byte[]>? Received;
-        public event Action? Lost;
+        // The link may also break before the session listens, so keep that too.
+        Action? _lostHandlers;
+        bool _gone;
+        public event Action? Lost
+        {
+            add { lock (_early) _lostHandlers += value; if (_gone) value?.Invoke(); }
+            remove { lock (_early) _lostHandlers -= value; }
+        }
         // The station may send its first message before the session subscribes, so keep it.
         readonly List<byte[]> _early = [];
 
@@ -90,7 +98,14 @@ public sealed class BleRadio : IRadio
         {
             _session = await GattSession.FromDeviceIdAsync(device.BluetoothDeviceId).AsTask(stop);
             if (_session is { CanMaintainConnection: true }) _session.MaintainConnection = true;
+            // With a weak signal most new links die within a tenth of a second and one of the next few holds,
+            // so try again at once instead of reporting a failure.
             var services = await device.GetGattServicesAsync(BluetoothCacheMode.Uncached).AsTask(stop);
+            for (var i = 0; i < 9 && services.Status == GattCommunicationStatus.Unreachable; i++)
+            {
+                await Task.Delay(700, stop);
+                services = await device.GetGattServicesAsync(BluetoothCacheMode.Uncached).AsTask(stop);
+            }
             if (services.Status != GattCommunicationStatus.Success) throw new IOException("station is out of reach");
             _services.AddRange(services.Services);
             foreach (var service in _services)
@@ -136,7 +151,9 @@ public sealed class BleRadio : IRadio
 
         void OnStatus(BluetoothLEDevice d, object _)
         {
-            if (d.ConnectionStatus == BluetoothConnectionStatus.Disconnected) Lost?.Invoke();
+            if (d.ConnectionStatus != BluetoothConnectionStatus.Disconnected) return;
+            _gone = true;
+            _lostHandlers?.Invoke();
         }
 
         public async Task WriteAsync(byte[] data)
