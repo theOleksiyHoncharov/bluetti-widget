@@ -180,7 +180,7 @@ public sealed class Watcher
 /// <summary>The list of events, kept on disk next to the program.</summary>
 public sealed class History(bool temporary)
 {
-    static string PathOf => Path.Combine(AppContext.BaseDirectory, "events.json");
+    static string PathOf => Path.Combine(Files.Folder, "events.json");
     readonly List<StationEvent> _all = temporary ? [] : Load();
 
     static List<StationEvent> Load()

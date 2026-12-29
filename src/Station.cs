@@ -42,7 +42,14 @@ public sealed record Model(string Name, int Protocol, int Ac, int Dc, double Hou
         Named.Match(name) is { Success: true } m && Similar.IsMatch(m.Groups[1].Value);
 }
 
-public enum Link { NoBluetooth, Searching, Connecting, Online, Paused }
+public enum Link { NoBluetooth, Searching, Choosing, Connecting, Online, Paused }
+
+/// <summary>A station heard over Bluetooth.</summary>
+public sealed record Found(ulong Address, string Name, int Signal)
+{
+    /// <summary>"AC70, …4567": the end of the serial number tells two equal stations apart.</summary>
+    public string Title => Model.FromBluetoothName(Name) is { } m ? $"{m.Name}, …{Name[^4..]}" : Name;
+}
 
 public sealed record Status(Link Link, string? Model = null, int? Charge = null,
     int? AcIn = null, int? DcIn = null, int? AcOut = null, int? DcOut = null,
@@ -51,12 +58,31 @@ public sealed record Status(Link Link, string? Model = null, int? Charge = null,
 {
     /// <summary>Codes of the warnings and faults that are on now, see <see cref="BluettiWidget.Alarms"/>.</summary>
     public int[] Alarms { get; init; } = [];
+    /// <summary>Stations to choose from while <see cref="Link.Choosing"/>.</summary>
+    public Found[] Stations { get; init; } = [];
     public int? In => AcIn == null && DcIn == null ? null : (AcIn ?? 0) + (DcIn ?? 0);
     public int? Out => AcOut == null && DcOut == null ? null : (AcOut ?? 0) + (DcOut ?? 0);
 }
 
+/// <summary>Where settings, events and the log live: next to the program if they are there already, otherwise in the user profile.</summary>
+public static class Files
+{
+    // Not AppContext.BaseDirectory: the single-file build unpacks itself into a temporary folder.
+    static readonly string Program = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+    public static readonly string Folder = Choose();
+    static string Choose()
+    {
+        if (File.Exists(Path.Combine(Program, "settings.json"))) return Program;
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BluettiWidget");
+        try { Directory.CreateDirectory(folder); return folder; }
+        catch { return Program; }
+    }
+}
+
 public sealed class Settings
 {
+    /// <summary>The question about starting with Windows has been answered.</summary>
+    public bool AskedAutostart { get; set; }
     public ulong Address { get; set; }
     public string? Name { get; set; }
     public bool Encrypted { get; set; }
@@ -66,7 +92,7 @@ public sealed class Settings
     public string? Language { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public bool Temporary { get; init; } // demo and tests
 
-    static string PathOf => Path.Combine(AppContext.BaseDirectory, "settings.json");
+    static string PathOf => Path.Combine(Files.Folder, "settings.json");
     public static Settings Load()
     {
         try { return JsonSerializer.Deserialize<Settings>(File.ReadAllText(PathOf)) ?? new(); }
@@ -83,7 +109,7 @@ public sealed class Settings
 public static class Log
 {
     static readonly object Gate = new();
-    public static readonly string File = Path.Combine(AppContext.BaseDirectory, "log.txt");
+    public static readonly string File = Path.Combine(Files.Folder, "log.txt");
     public static bool Off;
     public static void Write(string text)
     {
@@ -102,7 +128,8 @@ public static class Log
 public interface IRadio
 {
     Task<bool> AvailableAsync();
-    Task<(ulong Address, string Name)?> ScanAsync(CancellationToken stop);
+    /// <summary>Listens until something is found and a little longer for others nearby. Empty when nobody answers.</summary>
+    Task<Found[]> ScanAsync(CancellationToken stop);
     Task<ITransport> ConnectAsync(ulong address, CancellationToken stop);
     Cipher NewCipher() => new();
 }
@@ -143,6 +170,18 @@ public sealed class Station(IRadio radio, Settings settings)
         _round.Cancel();
     }
 
+    TaskCompletionSource<Found>? _choice;
+    public void Choose(Found station) => _choice?.TrySetResult(station);
+
+    public bool AskedAutostart
+    {
+        get => settings.AskedAutostart;
+        set { settings.AskedAutostart = value; settings.Save(); }
+    }
+
+    /// <summary>No station is remembered: this is the first start.</summary>
+    public bool Fresh => settings.Address == 0;
+
     public void SetLanguage(bool ukrainian)
     {
         Lang.Ukrainian = ukrainian;
@@ -161,7 +200,7 @@ public sealed class Station(IRadio radio, Settings settings)
 
     public async Task RunAsync(CancellationToken stop)
     {
-        var failures = 0;
+        int failures = 0, silent = 0;
         while (!stop.IsCancellationRequested)
         {
             _round = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -172,9 +211,18 @@ public sealed class Station(IRadio radio, Settings settings)
                 if (!await radio.AvailableAsync()) { Set(new(Link.NoBluetooth)); await Task.Delay(5000, token); continue; }
                 if (settings.Address == 0)
                 {
-                    Set(new(Link.Searching));
-                    if (await radio.ScanAsync(token) is not { } found) continue;
-                    (settings.Address, settings.Name) = found;
+                    Set(new(Link.Searching, Problem: silent > 0 ? "nobody answers" : null));
+                    var found = await radio.ScanAsync(token);
+                    if (found.Length == 0) { silent++; continue; }
+                    silent = 0;
+                    var one = found[0];
+                    if (found.Length > 1)
+                    {
+                        _choice = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                        Set(new(Link.Choosing) { Stations = found });
+                        one = await _choice.Task.WaitAsync(token);
+                    }
+                    (settings.Address, settings.Name) = (one.Address, one.Name);
                     settings.Save();
                 }
                 Set(new(Link.Connecting, Now.Model, Now.Charge, Problem: Now.Problem));

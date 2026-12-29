@@ -11,6 +11,16 @@ It talks to the station directly over Bluetooth LE: no cloud, no account, no pho
 
 *The pictures show simulated data. The interface is in English and Ukrainian: it follows the language of Windows, and the right-click menu switches it.*
 
+## Quick start
+
+1. Download **BluettiWidget.exe** from the [latest release](https://github.com/theOleksiyHoncharov/bluetti-widget/releases/latest) and put it where you want to keep it. Nothing else to install.
+2. Switch the station on and close the Bluetti app on your phone.
+3. Run the file. The widget finds the station by itself and connects. If several are nearby, it asks which one is yours.
+
+The first start takes several seconds longer, because the file unpacks itself. The file is not signed, so Windows may show "Windows protected your PC": *More info*, then *Run anyway*. The release notes give its SHA-256, and it is built by [this workflow](.github/workflows/release.yml) from the code here.
+
+**Nothing found?** The panel tells what to check. Most often it is the phone app holding the connection, or a desktop PC without its Wi-Fi/Bluetooth antennas screwed in.
+
 ## What it does
 
 - Charge, input and output power, refreshed about every 5 seconds.
@@ -36,9 +46,9 @@ AC2A, AC50B, AC70P, AC180T, AP300, EP600, EP760, EP800, EP2000, Handsfree 1, PR3
 
 **Switching an output off cuts the power at once to everything plugged into it, which may include this PC. Use at your own risk.**
 
-## Build and run
+## Build it yourself
 
-Needs Windows 10 2004 or later (made and tried on Windows 11), a Bluetooth LE adapter and the .NET SDK 11.
+The widget needs 64-bit Windows 10 2004 or later (made and tried on Windows 11) and a Bluetooth LE adapter. Building needs the .NET SDK 11.
 
 ```powershell
 dotnet publish src\BluettiWidget.csproj -c Release -o app
@@ -49,13 +59,12 @@ app\BluettiWidget.exe
 - `--demo --outage` also plays a power cut. `--en` and `--uk` choose the language.
 - `app\BluettiWidget.exe --selftest report.txt` checks the protocol against a simulated station.
 
-Settings, events and the log are kept next to the program, in `app`. The settings hold the Bluetooth address and serial number of your station, so do not share them.
-
-If the widget cannot connect, close the Bluetti app on the phone: it may be holding the connection.
+Settings, events and the log are kept in `%LOCALAPPDATA%\BluettiWidget`, or next to the program if `settings.json` is already there. The settings hold the Bluetooth address and serial number of your station, so do not share them.
 
 ## Українською
 
 Віджет для Windows 11 показує заряд станції Bluetti біля годинника і вмикає та вимикає виходи AC і DC. Працює напряму через Bluetooth, без хмари й телефону.
+Швидкий старт: завантаж BluettiWidget.exe з [останнього випуску](https://github.com/theOleksiyHoncharov/bluetti-widget/releases/latest), увімкни станцію, закрий додаток Bluetti на телефоні й запусти файл. Станцію віджет знайде сам.
 Показує сповіщення про перебої та напругу мережі.
 Лівий клік відкриває панель, правий клік відкриває меню. На справжній станції перевірено лише AC70: читання даних і перемикання портів DC.
 

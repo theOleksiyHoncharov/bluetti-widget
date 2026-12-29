@@ -29,7 +29,11 @@ static class Program
         using var stop = new CancellationTokenSource();
         var run = Task.Run(() => station.RunAsync(stop.Token));
         app.Exit += (_, _) => { stop.Cancel(); try { run.Wait(2000); } catch { } }; // frees the station for the phone
-        if (args.Contains("--open")) _ = Task.Delay(2500).ContinueWith(_ => window.Dispatcher.Invoke(window.OpenFlyout));
+        if (!demo) Autostart.Refresh();
+        if (args.Contains("--two")) fake.Stations = 2;
+        // The first start opens the panel, so that the search and its hints are in sight.
+        if (station.Fresh && (!demo || args.Contains("--setup"))) _ = Task.Delay(1000).ContinueWith(_ => window.Dispatcher.Invoke(window.BeginSetup));
+        else if (args.Contains("--open")) _ = Task.Delay(2500).ContinueWith(_ => window.Dispatcher.Invoke(window.OpenFlyout));
         return app.Run();
     }
 }
@@ -110,13 +114,26 @@ static class SelfTest
         var at = $"{model} {(encrypted ? "encrypted" : "plain")}: ";
         var results = new List<(string, bool)>();
         var radio = new FakeRadio(model, encrypted);
-        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(50));
         var settings = new Settings { Temporary = true, Address = 1, Name = "renamed" };
         var station = new Station(radio, settings); // the model must come from registers
         var online = new TaskCompletionSource<Status>(TaskCreationOptions.RunContinuationsAsynchronously);
         station.Changed += s => { if (s.Link == Link.Online) online.TrySetResult(s); };
         var run = station.RunAsync(stop.Token);
         var s = await online.Task.WaitAsync(stop.Token);
+        var fresh = new Settings { Temporary = true };
+        var newcomer = new Station(new FakeRadio(model, encrypted), fresh);
+        var alone = newcomer.RunAsync(stop.Token);
+        for (var i = 0; i < 100 && newcomer.Now.Link != Link.Online; i++) await Task.Delay(100);
+        results.Add((at + "one station nearby is taken without questions", newcomer.Now.Link == Link.Online && fresh.Address == 1));
+        var many = new Settings { Temporary = true };
+        var chooser = new Station(new FakeRadio(model, encrypted) { Stations = 2 }, many);
+        var choosing = chooser.RunAsync(stop.Token);
+        for (var i = 0; i < 100 && chooser.Now.Link != Link.Choosing; i++) await Task.Delay(100);
+        results.Add((at + "two stations wait for a choice", chooser.Now is { Link: Link.Choosing, Stations.Length: 2 } && many.Address == 0));
+        if (chooser.Now.Stations.Length == 2) chooser.Choose(chooser.Now.Stations[1]);
+        for (var i = 0; i < 100 && chooser.Now.Link != Link.Online; i++) await Task.Delay(100);
+        results.Add((at + "the chosen one is remembered", chooser.Now.Link == Link.Online && many.Address == 2));
         results.Add((at + "model from registers", s.Model == model));
         results.Add((at + "numbers", s is { Charge: 87, AcIn: 320, DcIn: 0, AcOut: 145, DcOut: 12, AcOn: true, DcOn: false }));
         results.Add((at + "reading writes nothing", radio.Writes == 0));

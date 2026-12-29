@@ -12,6 +12,23 @@ using Microsoft.Win32;
 
 namespace BluettiWidget;
 
+/// <summary>Starting together with Windows.</summary>
+static class Autostart
+{
+    const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run", Name = "BluettiWidget";
+    public static bool On
+    {
+        get { using var key = Registry.CurrentUser.OpenSubKey(Key); return key?.GetValue(Name) != null; }
+        set
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(Key);
+            if (value) key.SetValue(Name, $"\"{Environment.ProcessPath}\""); else key.DeleteValue(Name, false);
+        }
+    }
+    /// <summary>The program was moved to another folder: point Windows to the new place.</summary>
+    public static void Refresh() { if (On) On = true; }
+}
+
 static class Look
 {
     public static bool Light => Registry.GetValue(
@@ -32,6 +49,7 @@ static class Look
     {
         Link.NoBluetooth => Lang.T("No Bluetooth", "Bluetooth недоступний"),
         Link.Searching => Lang.T("Searching…", "Шукаю станцію…"),
+        Link.Choosing => Lang.T("Choose a station", "Обери станцію"),
         Link.Connecting => Lang.T("Connecting…", "Під'єднуюсь…"),
         Link.Paused => Lang.T("Disconnected", "Від'єднано"),
         _ => s.Model ?? ""
@@ -158,8 +176,6 @@ sealed class WidgetWindow : Window
         Native.SetWindowPos(_handle, new IntPtr(-1), x, b.Top, 0, 0, 0x0001 | 0x0010 | 0x0040); // no resize, no focus, show
     }
 
-    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-
     void OpenMenu()
     {
         var menu = new ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.Top, PlacementTarget = this };
@@ -172,16 +188,7 @@ sealed class WidgetWindow : Window
         }
         Add(_station.Paused ? Lang.T("Connect", "Під'єднатися") : Lang.T("Disconnect", "Від'єднатися"), () => _station.Paused = !_station.Paused);
         Add(Lang.T("Search for a station again", "Шукати станцію заново"), _station.Forget);
-        using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
-        {
-            var on = key?.GetValue("BluettiWidget") != null;
-            Add(Lang.T("Start with Windows", "Запускати разом з Windows"), () =>
-            {
-                using var run = Registry.CurrentUser.CreateSubKey(RunKey);
-                if (on) run.DeleteValue("BluettiWidget", false);
-                else run.SetValue("BluettiWidget", $"\"{Environment.ProcessPath}\"");
-            }, on);
-        }
+        Add(Lang.T("Start with Windows", "Запускати разом з Windows"), () => { Autostart.On = !Autostart.On; _station.AskedAutostart = true; }, Autostart.On);
         Add(Lang.Ukrainian ? "English" : "Українська", () => { _station.SetLanguage(!Lang.Ukrainian); _flyout.Relabel(); Draw(); });
         menu.Items.Add(new Separator());
         Add(Lang.T("Open the log", "Відкрити технічний журнал"), () => { if (System.IO.File.Exists(Log.File)) Process.Start(new ProcessStartInfo(Log.File) { UseShellExecute = true }); });
@@ -189,6 +196,8 @@ sealed class WidgetWindow : Window
         menu.IsOpen = true;
         Native.SetForegroundWindow(_handle); // otherwise the menu does not close on a click outside
     }
+
+    public void BeginSetup() { _flyout.Setup = true; if (!_flyout.IsVisible) OpenFlyout(); }
 
     public void OpenFlyout() { _unread = false; Draw(); _flyout.Toggle(this); }
 }
@@ -216,6 +225,16 @@ sealed class Flyout : Window
     readonly TextBlock _ask = new() { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
     readonly Border _panel = new() { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Padding = new Thickness(16) };
     readonly Button _ac, _dc, _yes, _no;
+    readonly StackPanel _stations = new() { Margin = new Thickness(0, 8, 0, 0) };
+    readonly Button _bluetooth = new() { Padding = new Thickness(0, 5, 0, 5), Margin = new Thickness(0, 10, 0, 0) };
+    readonly StackPanel _autostart = new() { Margin = new Thickness(0, 12, 0, 0) };
+    readonly TextBlock _autostartText = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
+    readonly Button _autostartYes = new() { Padding = new Thickness(12, 4, 12, 4) };
+    readonly Button _autostartNo = new() { Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(8, 0, 0, 0) };
+    Found[] _shown = [];
+
+    /// <summary>During the first start the panel stays open even when another window is in use.</summary>
+    public bool Setup { get; set; }
     readonly Button _link = new() { Padding = new Thickness(0, 5, 0, 5), Margin = new Thickness(0, 12, 0, 0) };
     readonly List<TextBlock> _labels = [];
     DateTime _closed;
@@ -235,7 +254,7 @@ sealed class Flyout : Window
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
 
         var all = new StackPanel();
-        foreach (var e in new UIElement[] { _title, _charge, _note, _numbers, _switches, _question, _error, _eventsTitle, _latest, _link }) all.Children.Add(e);
+        foreach (var e in new UIElement[] { _title, _charge, _note, _stations, _bluetooth, _autostart, _numbers, _switches, _question, _error, _eventsTitle, _latest, _link }) all.Children.Add(e);
         _numbers.ColumnDefinitions.Add(new ColumnDefinition());
         _numbers.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var latest = new StackPanel();
@@ -263,11 +282,18 @@ sealed class Flyout : Window
         _question.Children.Add(_ask); _question.Children.Add(buttons);
 
         _link.Click += (_, _) => { _question.Visibility = Visibility.Collapsed; _station.Paused = !_station.Paused; Draw(); };
+        _bluetooth.Click += (_, _) => Process.Start(new ProcessStartInfo("ms-settings:bluetooth") { UseShellExecute = true });
+        void Answer(bool on) { if (on) Autostart.On = true; _station.AskedAutostart = true; Setup = false; Draw(); }
+        _autostartYes.Click += (_, _) => Answer(true);
+        _autostartNo.Click += (_, _) => Answer(false);
+        var answers = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        answers.Children.Add(_autostartYes); answers.Children.Add(_autostartNo);
+        _autostart.Children.Add(_autostartText); _autostart.Children.Add(answers);
         Relabel();
         _panel.Child = all;
         Content = _panel;
-        Deactivated += (_, _) => { _closed = DateTime.UtcNow; Hide(); };
-        KeyDown += (_, e) => { if (e.Key == Key.Escape) Hide(); };
+        Deactivated += (_, _) => { if (Setup) return; _closed = DateTime.UtcNow; Hide(); };
+        KeyDown += (_, e) => { if (e.Key == Key.Escape) { Setup = false; Hide(); } };
     }
 
     public void Relabel()
@@ -275,6 +301,10 @@ sealed class Flyout : Window
         foreach (var (label, en, uk) in _texts) label.Text = Lang.T(en, uk);
         _yes.Content = Lang.T("Switch off", "Вимкнути");
         _no.Content = Lang.T("Cancel", "Скасувати");
+        _bluetooth.Content = Lang.T("Open Bluetooth settings", "Відкрити параметри Bluetooth");
+        _autostartText.Text = Lang.T("Connected. Start the widget together with Windows?", "Під'єднано. Запускати віджет разом з Windows?");
+        _autostartYes.Content = Lang.T("Yes", "Так");
+        _autostartNo.Content = Lang.T("No", "Ні");
         _eventsTitle.Text = Lang.T("Latest event", "Остання подія");
         _more.Text = Lang.T("Show all events", "Показати всі події");
         System.Windows.Automation.AutomationProperties.SetName(_latest, _more.Text);
@@ -292,6 +322,28 @@ sealed class Flyout : Window
         border.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
         border.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
         return new ControlTemplate(typeof(Button)) { VisualTree = border };
+    }
+
+    /// <summary>What a new user needs: the choice of a station, the way to Bluetooth settings, the question about autostart.</summary>
+    void DrawSetup(Status s)
+    {
+        _bluetooth.Visibility = s.Link == Link.NoBluetooth ? Visibility.Visible : Visibility.Collapsed;
+        _stations.Visibility = s.Link == Link.Choosing ? Visibility.Visible : Visibility.Collapsed;
+        _autostart.Visibility = s.Link == Link.Online && !_station.AskedAutostart && !Autostart.On ? Visibility.Visible : Visibility.Collapsed;
+        if (s.Link == Link.Online && _autostart.Visibility != Visibility.Visible) Setup = false;
+        _autostartText.Foreground = Look.Text;
+        _bluetooth.Foreground = Look.Text; _bluetooth.Background = Look.Hover; _bluetooth.BorderBrush = Look.Line;
+        if (ReferenceEquals(_shown, s.Stations)) return;
+        _shown = s.Stations;
+        _stations.Children.Clear();
+        foreach (var f in s.Stations)
+        {
+            var near = f.Signal > -65 ? Lang.T("strong signal", "сильний сигнал") : f.Signal > -82 ? Lang.T("medium signal", "середній сигнал") : Lang.T("weak signal", "слабкий сигнал");
+            var b = new Button { Content = $"{f.Title} ({near})", Padding = new Thickness(8, 5, 8, 5), Margin = new Thickness(0, 0, 0, 4),
+                Foreground = Look.Text, Background = Look.Hover, BorderBrush = Look.Line };
+            b.Click += (_, _) => _station.Choose(f);
+            _stations.Children.Add(b);
+        }
     }
 
     void OpenEvents()
@@ -388,7 +440,11 @@ sealed class Flyout : Window
         _note.Text = s.Link switch
         {
             Link.NoBluetooth => Lang.T("Bluetooth on this PC is off or does not work. Check it in Windows settings.", "Bluetooth на цьому ПК вимкнений або не працює. Перевір його в параметрах Windows."),
-            Link.Searching => Lang.T("Looking for a station. It has to be on, and the Bluetti app on the phone closed.", "Шукаю станцію. Вона має бути увімкнена, а додаток Bluetti на телефоні закритий."),
+            Link.Searching when s.Problem != null => Lang.T(
+                "No station answers yet, still looking.\n1. Switch the station on, and its Bluetooth if it has a setting for it.\n2. Close the Bluetti app on every phone nearby.\n3. Move the station closer. On a desktop PC check that the antennas are screwed in.",
+                "Поки жодна станція не відповідає, шукаю далі.\n1. Увімкни станцію, а також її Bluetooth, якщо він вимикається окремо.\n2. Закрий додаток Bluetti на всіх телефонах поруч.\n3. Постав станцію ближче. На настільному ПК перевір, чи прикручені антени."),
+            Link.Searching => Lang.T("Looking for your station by itself, this takes up to half a minute.", "Сам шукаю твою станцію, це займе до пів хвилини."),
+            Link.Choosing => Lang.T("Several stations are nearby. Which one is yours?", "Поруч кілька станцій. Котра твоя?"),
             Link.Connecting => Lang.T("Connecting. If this takes long, close the Bluetti app on the phone or move the station closer.", "Під'єднуюсь до станції. Якщо це довго, закрий додаток Bluetti на телефоні або постав станцію ближче."),
             Link.Paused => Lang.T("Disconnected by hand. The widget stays away until you press Connect.", "Від'єднано вручну. Віджет не під'єднається, доки не натиснеш «Під'єднатися»."),
             _ => (s.In ?? 0) > (s.Out ?? 0) ? Lang.T("Charging", "Заряджається") : (s.Out ?? 0) > 0 ? Lang.T("Powering devices", "Живить прилади") : Lang.T("No load", "Без навантаження")
@@ -399,6 +455,7 @@ sealed class Flyout : Window
         _values[3].Text = Look.Watts(s.AcOut); _values[4].Text = Look.Watts(s.DcOut);
         _eventsTitle.Foreground = Look.Text;
         DrawEvents();
+        DrawSetup(s);
         foreach (var (b, on) in new[] { (_ac, s.AcOn), (_dc, s.DcOn) })
         {
             b.Content = _busy ? "…" : on == true ? Lang.T("On", "Увімкнено") : Lang.T("Off", "Вимкнено");
@@ -411,7 +468,7 @@ sealed class Flyout : Window
 
     public void Toggle(Window strip)
     {
-        if (IsVisible) { Hide(); return; }
+        if (IsVisible) { Setup = false; Hide(); return; }
         if ((DateTime.UtcNow - _closed).TotalMilliseconds < 300) return; // this click has just closed it
         _question.Visibility = Visibility.Collapsed;
         _error.Text = "";

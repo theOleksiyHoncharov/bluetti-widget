@@ -1,0 +1,31 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - name: Build one file that needs no .NET installed
+        run: dotnet publish src/BluettiWidget.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeAllContentForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out
+      - name: Self-test
+        run: |
+          $p = Start-Process out/BluettiWidget.exe -ArgumentList '--selftest', "$pwd/report.txt" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'timeout' }
+          Get-Content report.txt
+          if ((Get-Content report.txt)[-1] -ne 'ALL OK') { exit 1 }
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $hash = (Get-FileHash out/BluettiWidget.exe -Algorithm SHA256).Hash
+          gh release create $env:GITHUB_REF_NAME out/BluettiWidget.exe --title $env:GITHUB_REF_NAME --notes "Download BluettiWidget.exe and run it. It finds the station by itself. SHA-256: $hash"

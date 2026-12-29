@@ -27,30 +27,33 @@ public sealed class BleRadio : IRadio
         catch { return false; }
     }
 
-    public async Task<(ulong Address, string Name)?> ScanAsync(CancellationToken stop)
+    public async Task<Found[]> ScanAsync(CancellationToken stop)
     {
-        var found = new TaskCompletionSource<(ulong, string)?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var seen = new HashSet<ulong>();
+        var all = new Dictionary<ulong, Found>();
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
         watcher.Received += (_, e) =>
         {
             var name = e.Advertisement.LocalName;
-            if (string.IsNullOrEmpty(name)) return;
-            if (!Model.LooksLikeStation(name)) return;
-            lock (seen) if (seen.Add(e.BluetoothAddress)) Log.Write($"found station, signal {e.RawSignalStrengthInDBm} dBm");
-            found.TrySetResult((e.BluetoothAddress, name));
+            if (string.IsNullOrEmpty(name) || !Model.LooksLikeStation(name)) return;
+            lock (all)
+            {
+                if (!all.ContainsKey(e.BluetoothAddress)) Log.Write($"found station, signal {e.RawSignalStrengthInDBm} dBm");
+                all[e.BluetoothAddress] = new(e.BluetoothAddress, name, e.RawSignalStrengthInDBm);
+            }
+            first.TrySetResult();
         };
-        watcher.Stopped += (_, _) => found.TrySetResult(null);
+        watcher.Stopped += (_, _) => first.TrySetResult(); // Bluetooth was switched off
         watcher.Start();
         try
         {
-            var done = await Task.WhenAny(found.Task, Task.Delay(TimeSpan.FromSeconds(30), stop));
+            if (await Task.WhenAny(first.Task, Task.Delay(TimeSpan.FromSeconds(20), stop)) == first.Task)
+                await Task.Delay(TimeSpan.FromSeconds(4), stop);
             stop.ThrowIfCancellationRequested();
-            return done == found.Task ? await found.Task : null;
+            lock (all) return [.. all.Values.OrderByDescending(f => f.Signal)];
         }
         finally { try { watcher.Stop(); } catch { } }
     }
-
     public async Task<ITransport> ConnectAsync(ulong address, CancellationToken stop)
     {
         var device = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(stop)
@@ -164,10 +167,12 @@ public sealed class FakeRadio(string model = "AC180", bool encrypted = true) : I
 
     public Task<bool> AvailableAsync() => Task.FromResult(true);
 
-    public async Task<(ulong Address, string Name)?> ScanAsync(CancellationToken stop)
+    public int Stations = 1;
+
+    public async Task<Found[]> ScanAsync(CancellationToken stop)
     {
         await Task.Delay(300, stop);
-        return (1, model + "2300000000001");
+        return [.. Enumerable.Range(1, Stations).Select(i => new Found((ulong)i, model + "230000000" + 1111 * i, -50 - 10 * i))];
     }
 
     byte[] SignerKey { get { var q = _signer.ExportParameters(false).Q; return [.. q.X!, .. q.Y!]; } }
