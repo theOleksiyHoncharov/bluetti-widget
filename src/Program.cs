@@ -125,6 +125,11 @@ static class SelfTest
         var newcomer = new Station(new FakeRadio(model, encrypted), fresh);
         var alone = newcomer.RunAsync(stop.Token);
         for (var i = 0; i < 100 && newcomer.Now.Link != Link.Online; i++) await Task.Delay(100);
+        fresh.EventsSeen = default;
+        newcomer.History.Add(new(DateTime.Now, "t", "", true, true));
+        var shown = newcomer.NewEvent != null; newcomer.SeenEvents(); var hidden = newcomer.NewEvent == null;
+        newcomer.History.Add(new(DateTime.Now.AddSeconds(1), "t2", "", true, true));
+        results.Add((at + "an event is new until seen, the next one is new again", shown && hidden && newcomer.NewEvent?.Title == "t2" && newcomer.History.Newest(9).Length >= 2));
         results.Add((at + "one station nearby is taken without questions", newcomer.Now.Link == Link.Online && fresh.Address == 1));
         var many = new Settings { Temporary = true };
         var chooser = new Station(new FakeRadio(model, encrypted) { Stations = 2 }, many);

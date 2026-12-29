@@ -214,8 +214,9 @@ sealed class Flyout : Window
     readonly TextBlock[] _values = new TextBlock[5];
     readonly TextBlock _eventsTitle = new() { FontSize = 12, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 2) };
     readonly StackPanel _events = new();
-    readonly Button _latest = new() { Template = Plain(), Cursor = Cursors.Hand, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-    readonly TextBlock _more = new() { FontSize = 11, Margin = new Thickness(0, 4, 0, 0) };
+    readonly Border _new = new() { CornerRadius = new CornerRadius(4), Padding = new Thickness(8, 4, 8, 6) };
+    readonly Button _journal = new() { Template = Plain(), Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(-8, 8, 0, -4) };
+    readonly TextBlock _more = new() { FontSize = 11 };
     EventsWindow? _window;
     readonly List<(TextBlock Label, string En, string Uk)> _texts = [];
     StationEvent? _newest;
@@ -254,13 +255,15 @@ sealed class Flyout : Window
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
 
         var all = new StackPanel();
-        foreach (var e in new UIElement[] { _title, _charge, _note, _stations, _bluetooth, _autostart, _numbers, _switches, _question, _error, _eventsTitle, _latest, _link }) all.Children.Add(e);
+        foreach (var e in new UIElement[] { _title, _charge, _note, _stations, _bluetooth, _autostart, _numbers, _switches, _question, _error, _eventsTitle, _new, _journal, _link }) all.Children.Add(e);
         _numbers.ColumnDefinitions.Add(new ColumnDefinition());
         _numbers.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var latest = new StackPanel();
-        latest.Children.Add(_events); latest.Children.Add(_more);
-        _latest.Content = latest;
-        _latest.Click += (_, _) => OpenEvents();
+        _new.Child = _events;
+        _journal.Content = _more;
+        _journal.Background = Brushes.Transparent;
+        _journal.Click += (_, _) => OpenEvents();
+        // An event is shown until the panel closes: then it has been seen and stays only in the log.
+        IsVisibleChanged += (_, e) => { if (e.NewValue is false) _station.SeenEvents(); };
         var names = new[] { ("Mains voltage", "Напруга мережі"), ("Mains input", "Вхід від мережі"), ("DC and solar input", "Вхід DC і сонце"), ("AC output", "Вихід AC"), ("DC output", "Вихід DC") };
         for (var i = 0; i < 5; i++)
         {
@@ -305,9 +308,9 @@ sealed class Flyout : Window
         _autostartText.Text = Lang.T("Connected. Start the widget together with Windows?", "Під'єднано. Запускати віджет разом з Windows?");
         _autostartYes.Content = Lang.T("Yes", "Так");
         _autostartNo.Content = Lang.T("No", "Ні");
-        _eventsTitle.Text = Lang.T("Latest event", "Остання подія");
-        _more.Text = Lang.T("Show all events", "Показати всі події");
-        System.Windows.Automation.AutomationProperties.SetName(_latest, _more.Text);
+        _eventsTitle.Text = Lang.T("New event", "Нова подія");
+        _more.Text = Lang.T("Event log", "Журнал подій");
+        System.Windows.Automation.AutomationProperties.SetName(_journal, _more.Text);
         _window?.Relabel();
         _question.Visibility = Visibility.Collapsed;
         _drawnEvents = -1;
@@ -361,13 +364,15 @@ sealed class Flyout : Window
 
     void DrawEvents()
     {
-        _latest.Background = Look.Hover;
+        if (_window is { IsActive: true }) _station.SeenEvents();
+        _new.Background = Look.Hover;
+        _journal.Visibility = _station.History.Newest(1).Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _more.Foreground = Look.Accent;
         _window?.Draw();
-        var newest = _station.History.Newest(1).FirstOrDefault();
+        var newest = _station.NewEvent;
         if (newest == _newest && _drawnEvents == 1) return;
         _drawnEvents = 1; _newest = newest;
-        _eventsTitle.Visibility = _latest.Visibility = newest == null ? Visibility.Collapsed : Visibility.Visible;
+        _eventsTitle.Visibility = _new.Visibility = newest == null ? Visibility.Collapsed : Visibility.Visible;
         _events.Children.Clear();
         if (newest != null) AddEvent(_events, newest);
     }

@@ -25,7 +25,7 @@ The first start takes several seconds longer, because the file unpacks itself. T
 
 - Charge, input and output power, refreshed about every 5 seconds.
 - AC and DC output switches. Switching off always asks first.
-- Windows notifications and a list of events for power cuts, low or high mains voltage, and faults of the station. The panel shows the latest event, a click on it opens the whole list.
+- Windows notifications and a list of events for power cuts, low or high mains voltage, and faults of the station. The panel shows a new event once; after you have seen it, it stays only in the event log, which opens with its own button.
 - Reconnects by itself after a lost signal. After a manual disconnect it stays away until you press connect, also after a restart.
 - Can start with Windows (right-click menu).
 

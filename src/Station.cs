@@ -83,6 +83,8 @@ public sealed class Settings
 {
     /// <summary>The question about starting with Windows has been answered.</summary>
     public bool AskedAutostart { get; set; }
+    /// <summary>Events up to this time have been looked at, so the panel does not repeat them.</summary>
+    public DateTime EventsSeen { get; set; }
     public ulong Address { get; set; }
     public string? Name { get; set; }
     public bool Encrypted { get; set; }
@@ -177,6 +179,15 @@ public sealed class Station(IRadio radio, Settings settings)
     {
         get => settings.AskedAutostart;
         set { settings.AskedAutostart = value; settings.Save(); }
+    }
+
+    /// <summary>The newest event the user has not looked at yet.</summary>
+    public StationEvent? NewEvent => History.Newest(1).FirstOrDefault() is { } e && e.At > settings.EventsSeen ? e : null;
+    public void SeenEvents()
+    {
+        if (NewEvent is not { } e) return;
+        settings.EventsSeen = e.At;
+        settings.Save();
     }
 
     /// <summary>No station is remembered: this is the first start.</summary>
