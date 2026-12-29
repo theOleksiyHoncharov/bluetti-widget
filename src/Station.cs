@@ -250,7 +250,13 @@ public sealed class Station(IRadio radio, Settings settings)
 
     async Task TalkAsync(CancellationToken token, Action connected)
     {
-        using var session = new Session(await radio.ConnectAsync(settings.Address, token), radio.NewCipher());
+        // Windows sometimes never answers while it opens a link, so do not wait for it forever.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(45));
+        ITransport pipe;
+        try { pipe = await radio.ConnectAsync(settings.Address, limit.Token).WaitAsync(limit.Token); }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new TimeoutException("no link in 45 s"); }
+        using var session = new Session(pipe, radio.NewCipher());
         // Once a station has used encryption, silence means a bad connection and not an older protocol.
         await session.OpenAsync(TimeSpan.FromSeconds(settings.Encrypted ? 4 : 8), settings.Encrypted).WaitAsync(token);
         var model = Model.FromBluetoothName(settings.Name ?? "") ?? await RecognizeAsync(session);

@@ -239,7 +239,7 @@ public sealed class Session : IDisposable
         }
         try
         {
-            await _pipe.WriteAsync(raw);
+            await _pipe.WriteAsync(raw).WaitAsync(TimeSpan.FromSeconds(12));
             await await Task.WhenAny(source.Task, _lost.Task).WaitAsync(TimeSpan.FromSeconds(12));
             var answer = await source.Task;
             if (!Modbus.CrcOk(answer)) throw new InvalidDataException("answer checksum");
