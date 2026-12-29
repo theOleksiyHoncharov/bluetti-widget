@@ -15,7 +15,7 @@ It talks to the station directly over Bluetooth LE: no cloud, no account, no pho
 
 - Charge, input and output power, refreshed about every 5 seconds.
 - AC and DC output switches. Switching off always asks first.
-- Windows notifications and a list of events for power cuts, low or high mains voltage, and faults of the station.
+- Windows notifications and a list of events for power cuts, low or high mains voltage, and faults of the station. The panel shows the latest event, a click on it opens the whole list.
 - Reconnects by itself after a lost signal. After a manual disconnect it stays away until you press connect, also after a restart.
 - Can start with Windows (right-click menu).
 

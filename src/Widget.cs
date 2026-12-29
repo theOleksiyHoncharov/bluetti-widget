@@ -205,7 +205,9 @@ sealed class Flyout : Window
     readonly TextBlock[] _values = new TextBlock[5];
     readonly TextBlock _eventsTitle = new() { FontSize = 12, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 12, 0, 2) };
     readonly StackPanel _events = new();
-    readonly ScrollViewer _scroll = new() { MaxHeight = 170, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    readonly Button _latest = new() { Template = Plain(), Cursor = Cursors.Hand, HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    readonly TextBlock _more = new() { FontSize = 11, Margin = new Thickness(0, 4, 0, 0) };
+    EventsWindow? _window;
     readonly List<(TextBlock Label, string En, string Uk)> _texts = [];
     StationEvent? _newest;
     int _drawnEvents = -1;
@@ -233,10 +235,13 @@ sealed class Flyout : Window
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
 
         var all = new StackPanel();
-        foreach (var e in new UIElement[] { _title, _charge, _note, _numbers, _switches, _question, _error, _eventsTitle, _scroll, _link }) all.Children.Add(e);
+        foreach (var e in new UIElement[] { _title, _charge, _note, _numbers, _switches, _question, _error, _eventsTitle, _latest, _link }) all.Children.Add(e);
         _numbers.ColumnDefinitions.Add(new ColumnDefinition());
         _numbers.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _scroll.Content = _events;
+        var latest = new StackPanel();
+        latest.Children.Add(_events); latest.Children.Add(_more);
+        _latest.Content = latest;
+        _latest.Click += (_, _) => OpenEvents();
         var names = new[] { ("Mains voltage", "Напруга мережі"), ("Mains input", "Вхід від мережі"), ("DC and solar input", "Вхід DC і сонце"), ("AC output", "Вихід AC"), ("DC output", "Вихід DC") };
         for (var i = 0; i < 5; i++)
         {
@@ -270,28 +275,58 @@ sealed class Flyout : Window
         foreach (var (label, en, uk) in _texts) label.Text = Lang.T(en, uk);
         _yes.Content = Lang.T("Switch off", "Вимкнути");
         _no.Content = Lang.T("Cancel", "Скасувати");
-        _eventsTitle.Text = Lang.T("Events", "Події");
+        _eventsTitle.Text = Lang.T("Latest event", "Остання подія");
+        _more.Text = Lang.T("Show all events", "Показати всі події");
+        System.Windows.Automation.AutomationProperties.SetName(_latest, _more.Text);
+        _window?.Relabel();
         _question.Visibility = Visibility.Collapsed;
         _drawnEvents = -1;
     }
 
-    void DrawEvents()
+    /// <summary>A button without the usual button look: only its background and rounded corners.</summary>
+    static ControlTemplate Plain()
     {
-        var list = _station.History.Newest(50);
-        if (list.Length == _drawnEvents && list.FirstOrDefault() == _newest) return;
-        _drawnEvents = list.Length; _newest = list.FirstOrDefault();
-        _eventsTitle.Visibility = _scroll.Visibility = list.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        _events.Children.Clear();
-        foreach (var e in list)
-        {
-            var when = e.At.Date == DateTime.Today ? e.At.ToString("HH:mm:ss") : e.At.ToString("dd.MM HH:mm");
-            _events.Children.Add(new TextBlock { Text = $"{when}  {e.Title}", FontSize = 12, TextWrapping = TextWrapping.Wrap,
-                Foreground = e.Important ? Look.Alert : Look.Text, Margin = new Thickness(0, 4, 6, 0) });
-            if (e.Text != "") _events.Children.Add(new TextBlock { Text = e.Text, FontSize = 11, TextWrapping = TextWrapping.Wrap,
-                Foreground = Look.Dim, Margin = new Thickness(0, 0, 6, 0) });
-        }
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(4));
+        border.SetValue(Border.PaddingProperty, new Thickness(8, 4, 8, 6));
+        border.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        border.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
+        return new ControlTemplate(typeof(Button)) { VisualTree = border };
     }
 
+    void OpenEvents()
+    {
+        Hide();
+        if (_window == null)
+        {
+            _window = new EventsWindow(_station);
+            _window.Closed += (_, _) => _window = null;
+            _window.Show();
+        }
+        if (_window.WindowState == WindowState.Minimized) _window.WindowState = WindowState.Normal;
+        _window.Activate();
+    }
+
+    void DrawEvents()
+    {
+        _latest.Background = Look.Hover;
+        _more.Foreground = Look.Accent;
+        _window?.Draw();
+        var newest = _station.History.Newest(1).FirstOrDefault();
+        if (newest == _newest && _drawnEvents == 1) return;
+        _drawnEvents = 1; _newest = newest;
+        _eventsTitle.Visibility = _latest.Visibility = newest == null ? Visibility.Collapsed : Visibility.Visible;
+        _events.Children.Clear();
+        if (newest != null) AddEvent(_events, newest);
+    }
+
+    public static void AddEvent(Panel to, StationEvent e)
+    {
+        var when = e.At.Date == DateTime.Today ? e.At.ToString("HH:mm:ss") : e.At.ToString("dd.MM.yyyy HH:mm:ss");
+        to.Children.Add(new TextBlock { Text = $"{when}  {e.Title}", FontSize = 12, TextWrapping = TextWrapping.Wrap,
+            Foreground = e.Important ? Look.Alert : Look.Text });
+        if (e.Text != "") to.Children.Add(new TextBlock { Text = e.Text, FontSize = 11, TextWrapping = TextWrapping.Wrap, Foreground = Look.Dim });
+    }
     TextBlock Label(string en, string uk) { var t = new TextBlock { Text = Lang.T(en, uk), FontSize = 13, Margin = new Thickness(0, 2, 0, 2) }; _labels.Add(t); _texts.Add((t, en, uk)); return t; }
 
     Button Switch(string en, string uk, bool ac)
@@ -402,6 +437,44 @@ sealed class Flyout : Window
     SizeChangedEventHandler? _resize;
 }
 
+/// <summary>All events, newest first. Grows by itself while it is open.</summary>
+sealed class EventsWindow : Window
+{
+    readonly Station _station;
+    readonly StackPanel _list = new() { Margin = new Thickness(16, 8, 16, 16) };
+    StationEvent? _newest;
+    bool _drawn;
+
+    public EventsWindow(Station station)
+    {
+        _station = station;
+        Width = 460; Height = 520; MinWidth = 300; MinHeight = 200;
+        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        Content = new ScrollViewer { Content = _list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        SourceInitialized += (_, _) => Native.DarkTitle(new WindowInteropHelper(this).Handle, !Look.Light);
+        KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(); };
+        Relabel();
+    }
+
+    public void Relabel() { Title = Lang.T("Bluetti: events", "Bluetti: події"); _drawn = false; Draw(); }
+
+    public void Draw()
+    {
+        Background = Look.Panel;
+        var all = _station.History.Newest(300);
+        if (_drawn && all.FirstOrDefault() == _newest) return;
+        _drawn = true; _newest = all.FirstOrDefault();
+        _list.Children.Clear();
+        foreach (var e in all)
+        {
+            var row = new StackPanel();
+            Flyout.AddEvent(row, e);
+            _list.Children.Add(new Border { Child = row, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 8, 0, 8) });
+        }
+    }
+}
+
 static partial class Native
 {
     [StructLayout(LayoutKind.Sequential)] public record struct Rect(int Left, int Top, int Right, int Bottom);
@@ -411,6 +484,8 @@ static partial class Native
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string? cls, string? name);
     [DllImport("user32")] public static extern bool GetWindowRect(IntPtr w, out Rect r);
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr w, int what, ref int value, int size);
+    public static void DarkTitle(IntPtr w, bool dark) { var v = dark ? 1 : 0; DwmSetWindowAttribute(w, 20, ref v, 4); }
     [DllImport("user32")] public static extern bool ShowWindow(IntPtr w, int how);
     [DllImport("user32")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr w);
