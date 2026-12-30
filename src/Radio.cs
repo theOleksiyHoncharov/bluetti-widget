@@ -54,10 +54,29 @@ public sealed class BleRadio : IRadio
         }
         finally { try { watcher.Stop(); } catch { } }
     }
+
+    /// <summary>Listens until the station with this address says anything.</summary>
+    static async Task<bool> HearAsync(ulong address, TimeSpan limit, CancellationToken stop)
+    {
+        var heard = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var watcher = new BluetoothLEAdvertisementWatcher { ScanningMode = BluetoothLEScanningMode.Active };
+        watcher.Received += (_, e) => { if (e.BluetoothAddress == address) heard.TrySetResult(true); };
+        watcher.Stopped += (_, _) => heard.TrySetResult(false); // Bluetooth was switched off
+        watcher.Start();
+        try { return await Task.WhenAny(heard.Task, Task.Delay(limit, stop)) == heard.Task && await heard.Task; }
+        finally { try { watcher.Stop(); } catch { } }
+    }
+
     public async Task<ITransport> ConnectAsync(ulong address, CancellationToken stop)
     {
-        var device = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(stop)
-            ?? throw new IOException("station is out of reach");
+        var device = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(stop);
+        if (device == null)
+        {
+            // After a restart Windows does not know a station that is not paired until somebody hears it on the air.
+            if (!await HearAsync(address, TimeSpan.FromSeconds(25), stop)) throw new IOException("station is not heard");
+            device = await BluetoothLEDevice.FromBluetoothAddressAsync(address).AsTask(stop)
+                ?? throw new IOException("station is out of reach");
+        }
         // Windows keeps a closed link for some seconds. The station starts the key exchange only on a new one,
         // so let the old link go first. Look rarely: every look keeps the old link alive, and with one
         // each 0.3 s Windows never closed it.
